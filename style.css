@@ -31,6 +31,9 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 #setup { display: flex; flex-direction: column; gap: 16px; }
 .hidden { display: none !important; }
 
+.found { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; width: 100%; }
+.found span { font-size: .95rem; color: #4ade80; font-weight: 600; }
+
 .room-info { flex-direction: row; justify-content: space-between; font-size: .9rem; }
 
 .ptt-wrap { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 8px; }
