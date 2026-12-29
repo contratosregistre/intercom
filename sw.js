@@ -1,4 +1,4 @@
-const CACHE = 'intercom-v1';
+const CACHE = 'intercom-v2';
 const ASSETS = ['./', './index.html', './style.css', './app.js', './manifest.json'];
 
 self.addEventListener('install', e => {
@@ -12,6 +12,11 @@ self.addEventListener('activate', e => {
 });
 
 self.addEventListener('fetch', e => {
+  // Não cachear chamadas à API do servidor de sinalização
+  const url = new URL(e.request.url);
+  if (url.pathname.startsWith('/api/') || url.pathname === '/discover') {
+    return; // deixa passar direto
+  }
   e.respondWith(
     caches.match(e.request).then(r => r || fetch(e.request).catch(() => caches.match('./index.html')))
   );
