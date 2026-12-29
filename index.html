@@ -2,12 +2,13 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#0a0a0a">
-  <title>Intercom Offline / P2P</title>
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Intercom</title>
   <link rel="manifest" href="manifest.json">
   <link rel="stylesheet" href="style.css">
-  <!-- PeerJS via CDN (cacheado pelo Service Worker para funcionar offline depois) -->
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 </head>
 <body>
@@ -21,15 +22,19 @@
       <div class="card big">
         <div class="icon-big">📡</div>
         <h2>Iniciar</h2>
-        <p class="hint">Cria a sala automaticamente e aguarda conexão.</p>
+        <p class="hint">Cria a sala e aguarda conexão automática.</p>
         <button id="btnHost" class="primary big">Iniciar</button>
       </div>
 
       <div class="card big">
         <div class="icon-big">🔗</div>
         <h2>Conectar</h2>
-        <p class="hint">Busca a sala ativa automaticamente e conecta.</p>
+        <p class="hint">Busca a sala ativa e conecta automaticamente.</p>
         <button id="btnJoin" class="secondary big">Conectar</button>
+        <div id="foundRoomBox" class="found hidden">
+          <span id="foundRoomText">Sala encontrada: ----</span>
+          <button id="btnAcceptRoom" class="primary">Entrar agora</button>
+        </div>
       </div>
     </section>
 
@@ -44,7 +49,7 @@
           <span class="ptt-icon">🎤</span>
           <span class="ptt-label">AGUARDANDO…</span>
         </button>
-        <p class="hint">Push-to-talk. Segure para falar, solte para ouvir.</p>
+        <p class="hint">Segure para falar, solte para ouvir.</p>
       </div>
 
       <div class="controls">
@@ -55,7 +60,8 @@
       <div id="log" class="log"></div>
     </section>
 
-    <audio id="remoteAudio" autoplay></audio>
+    <!-- Áudio remoto com atributos obrigatórios para iOS -->
+    <audio id="remoteAudio" autoplay playsinline webkit-playsinline></audio>
   </div>
   <script src="app.js"></script>
 </body>
