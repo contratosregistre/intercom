@@ -1,9 +1,8 @@
 // ============================================================
-// Intercom Offline - WebRTC P2P via rede local
-// Signaling: WebSocket local rodando no celular host?
-// Alternativa 100% offline sem servidor: signaling por QR/manual
-// Aqui usamos uma estratégia mista: SDP trocado via cópia/QR
-// OU um micro-servidor WebSocket embutido (Node) no celular host.
+// Intercom Offline — descoberta automática
+// Fluxo:
+//   Host:  clica "Iniciar"  -> POST /api/room  -> cria sala
+//   Join:  clica "Conectar" -> GET /api/discover -> acha sala -> conecta WS
 // ============================================================
 
 const $ = id => document.getElementById(id);
@@ -13,99 +12,115 @@ const log = (m) => {
   console.log(m);
 };
 
-// ---------- Estado ----------
+// Estado
 let pc = null;
 let localStream = null;
 let ws = null;
 let roomCode = null;
 let isHost = false;
 let isTalking = false;
+let signalingBase = null;   // ex: http://192.168.43.1:8080
 
-// ============================================================
-// CONFIG: endpoint de signaling
-// Em produção offline, rode o "signal-server.js" (Node) no
-// celular host (Termux) ou use um Raspberry Pi na rede local.
-// Aqui deixamos configurável.
-// ============================================================
-const SIGNALING_URL = () => {
-  // Se host: aponta para si mesmo (servidor local na porta 8080)
-  // Se client: aponta para o IP do hotspot do host
-  const saved = localStorage.getItem('sigUrl');
-  if (saved) return saved;
-  return null;
-};
+// ---------- Descobre o IP do servidor de sinalização ----------
+// Estratégia:
+//  1. Se servir o app pelo próprio servidor, signalingBase = location.origin
+//  2. Se não, tenta o gateway da rede (hotspot Android costuma ser .1)
+async function detectSignalingBase() {
+  // 1) mesmo origin (quando o app é servido pelo server.js)
+  try {
+    const r = await fetch('/api/ping', { cache: 'no-store' });
+    if (r.ok) {
+      signalingBase = location.origin;
+      log('Servidor de sinalização: ' + signalingBase);
+      return signalingBase;
+    }
+  } catch {}
 
-function askSignaling() {
-  let url = SIGNALING_URL();
-  if (!url) {
-    url = prompt(
-      'URL do servidor de sinalização na rede local\n' +
-      '(ex: ws://192.168.43.1:8080).\n' +
-      'No celular host, rode: node signal-server.js'
-    );
-    if (url) localStorage.setItem('sigUrl', url);
+  // 2) gateway da rede local (hostspot: xxx.xxx.xxx.1)
+  const candidates = [];
+  // pega IP local via WebRTC trick
+  const localIP = await getLocalIP();
+  if (localIP) {
+    const parts = localIP.split('.');
+    candidates.push(`${parts[0]}.${parts[1]}.${parts[2]}.1`);
   }
-  return url;
+  candidates.push('192.168.43.1', '192.168.1.1', '192.168.0.1', '10.0.0.1');
+
+  for (const host of [...new Set(candidates)]) {
+    const url = `http://${host}:8080`;
+    try {
+      const r = await fetch(url + '/api/ping', { cache: 'no-store', mode: 'cors' });
+      if (r.ok) {
+        signalingBase = url;
+        log('Servidor de sinalização: ' + signalingBase);
+        return signalingBase;
+      }
+    } catch {}
+  }
+
+  log('❌ Servidor de sinalização não encontrado na rede');
+  return null;
+}
+
+// Obtém IP local do celular via WebRTC (não precisa de internet)
+function getLocalIP() {
+  return new Promise((resolve) => {
+    const pc2 = new RTCPeerConnection({ iceServers: [] });
+    pc2.createDataChannel('x');
+    pc2.onicecandidate = (e) => {
+      if (!e.candidate) { pc2.close(); return resolve(null); }
+      const ip = e.candidate.candidate.match(/(\d+\.\d+\.\d+\.\d+)/);
+      if (ip && !ip[1].startsWith('0.')) {
+        pc2.close();
+        resolve(ip[1]);
+      }
+    };
+    pc2.createOffer().then(o => pc2.setLocalDescription(o));
+    setTimeout(() => { try { pc2.close(); } catch {}; resolve(null); }, 1500);
+  });
 }
 
 // ---------- Service Worker ----------
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').then(() => log('SW registrado')).catch(() => {});
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
   });
 }
 
-// ---------- Geração de código de sala ----------
-function genCode() {
-  return String(Math.floor(1000 + Math.random() * 9000));
-}
-
-// ---------- Áudio: captura e mudo (PTT) ----------
+// ---------- Áudio ----------
 async function initAudio() {
   if (localStream) return localStream;
-  try {
-    localStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-        // PTT: começamos com track desabilitada (muted)
-      },
-      video: false
-    });
-    // Começa mutado (PTT)
-    localStream.getAudioTracks().forEach(t => { t.enabled = false; });
-    log('Áudio capturado (mutado, PTT)');
-    return localStream;
-  } catch (err) {
-    log('Erro ao capturar áudio: ' + err.message);
-    throw err;
-  }
+  localStream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    video: false
+  });
+  localStream.getAudioTracks().forEach(t => { t.enabled = false; }); // começa mutado (PTT)
+  log('🎤 Áudio pronto (mutado, PTT)');
+  return localStream;
 }
 
 // ---------- WebRTC ----------
 function createPeerConnection() {
-  pc = new RTCPeerConnection({
-    iceServers: [] // sem STUN/TURN — rede local pura
-  });
+  pc = new RTCPeerConnection({ iceServers: [] });
 
   pc.onicecandidate = (e) => {
     if (e.candidate) sendSignal({ type: 'candidate', candidate: e.candidate });
   };
 
   pc.ontrack = (e) => {
-    log('Faixa remota recebida');
+    log('🔊 Faixa remota recebida');
     $('remoteAudio').srcObject = e.streams[0];
     $('peerStatus').textContent = 'conectado ✅';
     $('btnPTT').disabled = false;
+    $('btnPTT').querySelector('.ptt-label').textContent = 'SEGURE PARA FALAR';
     setStatus('conectado', 'ok');
   };
 
   pc.onconnectionstatechange = () => {
-    log('Estado PC: ' + pc.connectionState);
+    log('PC: ' + pc.connectionState);
     if (pc.connectionState === 'connected') {
-      $('peerStatus').textContent = 'conectado ✅';
       setStatus('conectado', 'ok');
+      $('peerStatus').textContent = 'conectado ✅';
     }
     if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) {
       setStatus('desconectado', 'err');
@@ -115,50 +130,44 @@ function createPeerConnection() {
   return pc;
 }
 
-// ---------- Signaling via WebSocket ----------
-function connectSignaling(url, room) {
+// ---------- Signaling WS ----------
+function connectSignaling(room) {
   return new Promise((resolve, reject) => {
-    ws = new WebSocket(url);
+    const wsUrl = signalingBase.replace(/^http/, 'ws') + '/ws';
+    ws = new WebSocket(wsUrl);
 
     ws.onopen = () => {
-      log('WS conectado');
       ws.send(JSON.stringify({ type: 'join', room }));
+      log('WS conectado');
       resolve();
     };
 
-    ws.onerror = (e) => {
-      log('WS erro');
-      reject(new Error('WS error'));
-    };
+    ws.onerror = () => reject(new Error('WS error'));
 
     ws.onmessage = async (e) => {
       const msg = JSON.parse(e.data);
       log('← ' + msg.type);
 
-      if (msg.type === 'peer-joined') {
-        // Host inicia oferta
-        if (isHost) {
-          await startOffer();
-        }
+      if (msg.type === 'peer-joined' && isHost) {
+        await startOffer();
       }
-
       if (msg.type === 'offer') {
         await pc.setRemoteDescription(msg.sdp);
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         sendSignal({ type: 'answer', sdp: answer });
       }
-
       if (msg.type === 'answer') {
         await pc.setRemoteDescription(msg.sdp);
       }
-
       if (msg.type === 'candidate') {
-        try { await pc.addIceCandidate(msg.candidate); } catch (err) { log('ICE err: ' + err.message); }
+        try { await pc.addIceCandidate(msg.candidate); } catch {}
       }
-
       if (msg.type === 'peer-left') {
         setStatus('par saiu', 'warn');
+        $('peerStatus').textContent = 'par saiu';
+        $('btnPTT').disabled = true;
+        $('btnPTT').querySelector('.ptt-label').textContent = 'AGUARDANDO…';
       }
     };
   });
@@ -176,7 +185,7 @@ async function startOffer() {
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
   sendSignal({ type: 'offer', sdp: offer });
-  log('Oferta enviada');
+  log('→ oferta enviada');
 }
 
 // ---------- UI ----------
@@ -186,64 +195,107 @@ function setStatus(text, cls = '') {
   el.className = 'badge ' + cls;
 }
 
-function showCall() {
+function showCall(code) {
   $('setup').classList.add('hidden');
   $('call').classList.remove('hidden');
-  $('roomCode').textContent = roomCode;
+  $('roomCode').textContent = code;
 }
 
-// ---------- Host ----------
+// ============================================================
+// HOST — clica em "Iniciar"
+// ============================================================
 $('btnHost').onclick = async () => {
-  const url = askSignaling();
-  if (!url) return;
+  setStatus('iniciando…', 'warn');
+  $('btnHost').disabled = true;
 
-  isHost = true;
-  roomCode = genCode();
-  showCall();
-
-  try {
-    await initAudio();
-    createPeerConnection();
-    await connectSignaling(url, roomCode);
-    $('peerStatus').textContent = `aguardando par na sala ${roomCode}…`;
-    setStatus('aguardando', 'warn');
-    log(`Sala criada: ${roomCode}`);
-  } catch (err) {
-    log('Erro: ' + err.message);
+  const base = await detectSignalingBase();
+  if (!base) {
+    alert('Servidor de sinalização não encontrado.\n\nNo celular host, rode o server.js (veja instruções).');
     setStatus('erro', 'err');
-  }
-};
-
-// ---------- Join ----------
-$('btnJoin').onclick = async () => {
-  const code = $('roomInput').value.trim();
-  if (!/^\d{3,6}$/.test(code)) {
-    alert('Digite um código válido (3-6 dígitos)');
+    $('btnHost').disabled = false;
     return;
   }
-  const url = askSignaling();
-  if (!url) return;
 
-  isHost = false;
-  roomCode = code;
-  showCall();
+  isHost = true;
 
   try {
     await initAudio();
+
+    // Cria sala no servidor
+    const res = await fetch(base + '/api/room', { method: 'POST' });
+    const data = await res.json();
+    roomCode = data.code;
+    log('📡 Sala criada: ' + roomCode);
+
+    showCall(roomCode);
+    $('peerStatus').textContent = 'aguardando alguém conectar…';
+    $('btnPTT').querySelector('.ptt-label').textContent = 'AGUARDANDO…';
+
     createPeerConnection();
-    await connectSignaling(url, roomCode);
-    $('peerStatus').textContent = 'aguardando host…';
+    await connectSignaling(roomCode);
     setStatus('aguardando', 'warn');
-    log(`Entrou na sala: ${roomCode}`);
+
   } catch (err) {
     log('Erro: ' + err.message);
     setStatus('erro', 'err');
+    $('btnHost').disabled = false;
   }
 };
 
-// ---------- PTT (Push-to-Talk) ----------
+// ============================================================
+// JOIN — clica em "Conectar" (descobre sala sozinho)
+// ============================================================
+$('btnJoin').onclick = async () => {
+  setStatus('buscando…', 'warn');
+  $('btnJoin').disabled = true;
+
+  const base = await detectSignalingBase();
+  if (!base) {
+    alert('Servidor de sinalização não encontrado.\n\nConecte-se ao Wi-Fi/hotspot do celular host.');
+    setStatus('erro', 'err');
+    $('btnJoin').disabled = false;
+    return;
+  }
+
+  isHost = false;
+
+  try {
+    await initAudio();
+
+    // Descobre sala ativa
+    const disc = await fetch(base + '/api/discover', { cache: 'no-store' });
+    const info = await disc.json();
+
+    if (!info.rooms || info.rooms.length === 0) {
+      alert('Nenhuma sala ativa encontrada na rede.\n\nO outro celular precisa clicar em "Iniciar" primeiro.');
+      setStatus('sem sala', 'warn');
+      $('btnJoin').disabled = false;
+      return;
+    }
+
+    roomCode = info.rooms[0].code;
+    log('🔎 Sala encontrada: ' + roomCode);
+
+    showCall(roomCode);
+    $('peerStatus').textContent = 'conectando…';
+    $('btnPTT').querySelector('.ptt-label').textContent = 'AGUARDANDO…';
+
+    createPeerConnection();
+    await connectSignaling(roomCode);
+    setStatus('conectando…', 'warn');
+
+  } catch (err) {
+    log('Erro: ' + err.message);
+    setStatus('erro', 'err');
+    $('btnJoin').disabled = false;
+  }
+};
+
+// ============================================================
+// PTT
+// ============================================================
 function startTalking() {
-  if (!localStream) return;
+  if (!localStream || $('btnPTT').disabled) return;
   isTalking = true;
   localStream.getAudioTracks().forEach(t => { t.enabled = true; });
   $('btnPTT').classList.add('talking');
@@ -264,7 +316,9 @@ ptt.addEventListener('pointerup', (e) => { e.preventDefault(); stopTalking(); })
 ptt.addEventListener('pointercancel', stopTalking);
 ptt.addEventListener('pointerleave', stopTalking);
 
-// ---------- Controles ----------
+// ============================================================
+// Controles
+// ============================================================
 $('btnMute').onclick = () => {
   if (!localStream) return;
   const t = localStream.getAudioTracks()[0];
@@ -275,10 +329,10 @@ $('btnMute').onclick = () => {
 $('btnHangup').onclick = () => {
   stopTalking();
   if (pc) pc.close();
-  if (ws) { ws.send(JSON.stringify({ type: 'leave', room: roomCode })); ws.close(); }
+  if (ws) { try { ws.send(JSON.stringify({ type: 'leave', room: roomCode })); } catch {} ws.close(); }
   if (localStream) localStream.getTracks().forEach(t => t.stop());
+  fetch(signalingBase + '/api/room/' + roomCode, { method: 'DELETE' }).catch(() => {});
   location.reload();
 };
 
-// ---------- Bloqueia zoom / seleção (mobile UX) ----------
 document.addEventListener('gesturestart', e => e.preventDefault());
