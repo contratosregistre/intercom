@@ -15,21 +15,24 @@
       <span id="status" class="badge">desconectado</span>
     </header>
 
+    <!-- Tela inicial: 2 botões apenas -->
     <section id="setup">
-      <div class="card">
-        <h2>Criar sala (celular A)</h2>
-        <p class="hint">Ligue o hotspot Wi-Fi neste celular. O outro celular conecta nele.</p>
-        <button id="btnHost" class="primary">Criar sala</button>
+      <div class="card big">
+        <div class="icon-big">📡</div>
+        <h2>Iniciar</h2>
+        <p class="hint">Cria a sala e fica aguardando alguém conectar.</p>
+        <button id="btnHost" class="primary big">Iniciar</button>
       </div>
 
-      <div class="card">
-        <h2>Entrar em sala (celular B)</h2>
-        <p class="hint">Conecte-se ao hotspot do celular A primeiro.</p>
-        <input id="roomInput" placeholder="Código da sala (ex: 4821)" inputmode="numeric" maxlength="6">
-        <button id="btnJoin" class="secondary">Entrar</button>
+      <div class="card big">
+        <div class="icon-big">🔗</div>
+        <h2>Conectar</h2>
+        <p class="hint">Busca automaticamente uma sala ativa na rede e conecta.</p>
+        <button id="btnJoin" class="secondary big">Conectar</button>
       </div>
     </section>
 
+    <!-- Tela da chamada -->
     <section id="call" class="hidden">
       <div class="card room-info">
         <div>Sala: <strong id="roomCode">----</strong></div>
@@ -37,11 +40,11 @@
       </div>
 
       <div class="ptt-wrap">
-        <button id="btnPTT" class="ptt">
+        <button id="btnPTT" class="ptt" disabled>
           <span class="ptt-icon">🎤</span>
-          <span class="ptt-label">SEGURE PARA FALAR</span>
+          <span class="ptt-label">AGUARDANDO…</span>
         </button>
-        <p class="hint">Modo push-to-talk. Solte para ouvir.</p>
+        <p class="hint">Modo push-to-talk. Segure para falar, solte para ouvir.</p>
       </div>
 
       <div class="controls">
