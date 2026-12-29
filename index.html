@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#0a0a0a">
+  <title>Intercom Offline</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app">
+    <header>
+      <h1>🎧 Intercom</h1>
+      <span id="status" class="badge">desconectado</span>
+    </header>
+
+    <section id="setup">
+      <div class="card">
+        <h2>Criar sala (celular A)</h2>
+        <p class="hint">Ligue o hotspot Wi-Fi neste celular. O outro celular conecta nele.</p>
+        <button id="btnHost" class="primary">Criar sala</button>
+      </div>
+
+      <div class="card">
+        <h2>Entrar em sala (celular B)</h2>
+        <p class="hint">Conecte-se ao hotspot do celular A primeiro.</p>
+        <input id="roomInput" placeholder="Código da sala (ex: 4821)" inputmode="numeric" maxlength="6">
+        <button id="btnJoin" class="secondary">Entrar</button>
+      </div>
+    </section>
+
+    <section id="call" class="hidden">
+      <div class="card room-info">
+        <div>Sala: <strong id="roomCode">----</strong></div>
+        <div id="peerStatus">aguardando par…</div>
+      </div>
+
+      <div class="ptt-wrap">
+        <button id="btnPTT" class="ptt">
+          <span class="ptt-icon">🎤</span>
+          <span class="ptt-label">SEGURE PARA FALAR</span>
+        </button>
+        <p class="hint">Modo push-to-talk. Solte para ouvir.</p>
+      </div>
+
+      <div class="controls">
+        <button id="btnMute" class="ghost">🔇 Mutar</button>
+        <button id="btnHangup" class="danger">Encerrar</button>
+      </div>
+
+      <div id="log" class="log"></div>
+    </section>
+
+    <audio id="remoteAudio" autoplay></audio>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
