@@ -4,9 +4,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
   <meta name="theme-color" content="#0a0a0a">
-  <title>Intercom Offline</title>
+  <title>Intercom Offline / P2P</title>
   <link rel="manifest" href="manifest.json">
   <link rel="stylesheet" href="style.css">
+  <!-- PeerJS via CDN (cacheado pelo Service Worker para funcionar offline depois) -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 </head>
 <body>
   <div id="app">
@@ -15,24 +17,22 @@
       <span id="status" class="badge">desconectado</span>
     </header>
 
-    <!-- Tela inicial: 2 botões apenas -->
     <section id="setup">
       <div class="card big">
         <div class="icon-big">📡</div>
         <h2>Iniciar</h2>
-        <p class="hint">Cria a sala e fica aguardando alguém conectar.</p>
+        <p class="hint">Cria a sala automaticamente e aguarda conexão.</p>
         <button id="btnHost" class="primary big">Iniciar</button>
       </div>
 
       <div class="card big">
         <div class="icon-big">🔗</div>
         <h2>Conectar</h2>
-        <p class="hint">Busca automaticamente uma sala ativa na rede e conecta.</p>
+        <p class="hint">Busca a sala ativa automaticamente e conecta.</p>
         <button id="btnJoin" class="secondary big">Conectar</button>
       </div>
     </section>
 
-    <!-- Tela da chamada -->
     <section id="call" class="hidden">
       <div class="card room-info">
         <div>Sala: <strong id="roomCode">----</strong></div>
@@ -44,7 +44,7 @@
           <span class="ptt-icon">🎤</span>
           <span class="ptt-label">AGUARDANDO…</span>
         </button>
-        <p class="hint">Modo push-to-talk. Segure para falar, solte para ouvir.</p>
+        <p class="hint">Push-to-talk. Segure para falar, solte para ouvir.</p>
       </div>
 
       <div class="controls">
