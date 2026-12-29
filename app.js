@@ -1,8 +1,8 @@
 // ============================================================
-// Intercom Offline — descoberta automática
+// Intercom P2P — funciona via GitHub Pages
 // Fluxo:
-//   Host:  clica "Iniciar"  -> POST /api/room  -> cria sala
-//   Join:  clica "Conectar" -> GET /api/discover -> acha sala -> conecta WS
+//   Host: clica Iniciar  -> registra ID fixo no broker PeerJS
+//   Join: clica Conectar -> procura salas abertas e conecta sozinho
 // ============================================================
 
 const $ = id => document.getElementById(id);
@@ -12,73 +12,17 @@ const log = (m) => {
   console.log(m);
 };
 
+// Prefixo global para as salas deste app
+const APP_PREFIX = 'intercom-ptbr-';
+
 // Estado
-let pc = null;
+let peer = null;
+let conn = null;
 let localStream = null;
-let ws = null;
-let roomCode = null;
+let currentRoom = null;
 let isHost = false;
 let isTalking = false;
-let signalingBase = null;   // ex: http://192.168.43.1:8080
-
-// ---------- Descobre o IP do servidor de sinalização ----------
-// Estratégia:
-//  1. Se servir o app pelo próprio servidor, signalingBase = location.origin
-//  2. Se não, tenta o gateway da rede (hotspot Android costuma ser .1)
-async function detectSignalingBase() {
-  // 1) mesmo origin (quando o app é servido pelo server.js)
-  try {
-    const r = await fetch('/api/ping', { cache: 'no-store' });
-    if (r.ok) {
-      signalingBase = location.origin;
-      log('Servidor de sinalização: ' + signalingBase);
-      return signalingBase;
-    }
-  } catch {}
-
-  // 2) gateway da rede local (hostspot: xxx.xxx.xxx.1)
-  const candidates = [];
-  // pega IP local via WebRTC trick
-  const localIP = await getLocalIP();
-  if (localIP) {
-    const parts = localIP.split('.');
-    candidates.push(`${parts[0]}.${parts[1]}.${parts[2]}.1`);
-  }
-  candidates.push('192.168.43.1', '192.168.1.1', '192.168.0.1', '10.0.0.1');
-
-  for (const host of [...new Set(candidates)]) {
-    const url = `http://${host}:8080`;
-    try {
-      const r = await fetch(url + '/api/ping', { cache: 'no-store', mode: 'cors' });
-      if (r.ok) {
-        signalingBase = url;
-        log('Servidor de sinalização: ' + signalingBase);
-        return signalingBase;
-      }
-    } catch {}
-  }
-
-  log('❌ Servidor de sinalização não encontrado na rede');
-  return null;
-}
-
-// Obtém IP local do celular via WebRTC (não precisa de internet)
-function getLocalIP() {
-  return new Promise((resolve) => {
-    const pc2 = new RTCPeerConnection({ iceServers: [] });
-    pc2.createDataChannel('x');
-    pc2.onicecandidate = (e) => {
-      if (!e.candidate) { pc2.close(); return resolve(null); }
-      const ip = e.candidate.candidate.match(/(\d+\.\d+\.\d+\.\d+)/);
-      if (ip && !ip[1].startsWith('0.')) {
-        pc2.close();
-        resolve(ip[1]);
-      }
-    };
-    pc2.createOffer().then(o => pc2.setLocalDescription(o));
-    setTimeout(() => { try { pc2.close(); } catch {}; resolve(null); }, 1500);
-  });
-}
+let keepAliveTimer = null;
 
 // ---------- Service Worker ----------
 if ('serviceWorker' in navigator) {
@@ -90,102 +34,23 @@ if ('serviceWorker' in navigator) {
 // ---------- Áudio ----------
 async function initAudio() {
   if (localStream) return localStream;
-  localStream = await navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    video: false
-  });
-  localStream.getAudioTracks().forEach(t => { t.enabled = false; }); // começa mutado (PTT)
-  log('🎤 Áudio pronto (mutado, PTT)');
-  return localStream;
-}
-
-// ---------- WebRTC ----------
-function createPeerConnection() {
-  pc = new RTCPeerConnection({ iceServers: [] });
-
-  pc.onicecandidate = (e) => {
-    if (e.candidate) sendSignal({ type: 'candidate', candidate: e.candidate });
-  };
-
-  pc.ontrack = (e) => {
-    log('🔊 Faixa remota recebida');
-    $('remoteAudio').srcObject = e.streams[0];
-    $('peerStatus').textContent = 'conectado ✅';
-    $('btnPTT').disabled = false;
-    $('btnPTT').querySelector('.ptt-label').textContent = 'SEGURE PARA FALAR';
-    setStatus('conectado', 'ok');
-  };
-
-  pc.onconnectionstatechange = () => {
-    log('PC: ' + pc.connectionState);
-    if (pc.connectionState === 'connected') {
-      setStatus('conectado', 'ok');
-      $('peerStatus').textContent = 'conectado ✅';
-    }
-    if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) {
-      setStatus('desconectado', 'err');
-    }
-  };
-
-  return pc;
-}
-
-// ---------- Signaling WS ----------
-function connectSignaling(room) {
-  return new Promise((resolve, reject) => {
-    const wsUrl = signalingBase.replace(/^http/, 'ws') + '/ws';
-    ws = new WebSocket(wsUrl);
-
-    ws.onopen = () => {
-      ws.send(JSON.stringify({ type: 'join', room }));
-      log('WS conectado');
-      resolve();
-    };
-
-    ws.onerror = () => reject(new Error('WS error'));
-
-    ws.onmessage = async (e) => {
-      const msg = JSON.parse(e.data);
-      log('← ' + msg.type);
-
-      if (msg.type === 'peer-joined' && isHost) {
-        await startOffer();
-      }
-      if (msg.type === 'offer') {
-        await pc.setRemoteDescription(msg.sdp);
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        sendSignal({ type: 'answer', sdp: answer });
-      }
-      if (msg.type === 'answer') {
-        await pc.setRemoteDescription(msg.sdp);
-      }
-      if (msg.type === 'candidate') {
-        try { await pc.addIceCandidate(msg.candidate); } catch {}
-      }
-      if (msg.type === 'peer-left') {
-        setStatus('par saiu', 'warn');
-        $('peerStatus').textContent = 'par saiu';
-        $('btnPTT').disabled = true;
-        $('btnPTT').querySelector('.ptt-label').textContent = 'AGUARDANDO…';
-      }
-    };
-  });
-}
-
-function sendSignal(msg) {
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ ...msg, room: roomCode }));
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      video: false
+    });
+    localStream.getAudioTracks().forEach(t => { t.enabled = false; }); // PTT: começa mudo
+    log('🎤 Microfone pronto');
+    return localStream;
+  } catch (err) {
+    alert('Permita o acesso ao microfone para usar o intercomunicador.');
+    throw err;
   }
 }
 
-async function startOffer() {
-  const stream = await initAudio();
-  stream.getTracks().forEach(t => pc.addTrack(t, stream));
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-  sendSignal({ type: 'offer', sdp: offer });
-  log('→ oferta enviada');
+// ---------- Geração de código de sala ----------
+function genCode() {
+  return String(Math.floor(1000 + Math.random() * 9000));
 }
 
 // ---------- UI ----------
@@ -201,95 +66,226 @@ function showCall(code) {
   $('roomCode').textContent = code;
 }
 
+function onConnected() {
+  setStatus('conectado', 'ok');
+  $('peerStatus').textContent = 'conectado ✅';
+  $('btnPTT').disabled = false;
+  $('btnPTT').querySelector('.ptt-label').textContent = 'SEGURE PARA FALAR';
+}
+
 // ============================================================
-// HOST — clica em "Iniciar"
+// PeerJS — Host
 // ============================================================
-$('btnHost').onclick = async () => {
+async function startAsHost() {
   setStatus('iniciando…', 'warn');
   $('btnHost').disabled = true;
-
-  const base = await detectSignalingBase();
-  if (!base) {
-    alert('Servidor de sinalização não encontrado.\n\nNo celular host, rode o server.js (veja instruções).');
-    setStatus('erro', 'err');
-    $('btnHost').disabled = false;
-    return;
-  }
-
   isHost = true;
 
   try {
     await initAudio();
-
-    // Cria sala no servidor
-    const res = await fetch(base + '/api/room', { method: 'POST' });
-    const data = await res.json();
-    roomCode = data.code;
-    log('📡 Sala criada: ' + roomCode);
-
-    showCall(roomCode);
+    currentRoom = genCode();
+    showCall(currentRoom);
     $('peerStatus').textContent = 'aguardando alguém conectar…';
-    $('btnPTT').querySelector('.ptt-label').textContent = 'AGUARDANDO…';
 
-    createPeerConnection();
-    await connectSignaling(roomCode);
-    setStatus('aguardando', 'warn');
+    const peerId = APP_PREFIX + currentRoom;
+    peer = new Peer(peerId, {
+      config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
+    });
+
+    peer.on('open', (id) => {
+      log('📡 Sala aberta: ' + currentRoom);
+      setStatus('aguardando', 'warn');
+    });
+
+    peer.on('call', async (incomingCall) => {
+      log('🔔 Alguém conectando na sala...');
+      // Envia nosso stream com microfone mutado inicialmente (PTT)
+      incomingCall.answer(localStream);
+      conn = incomingCall;
+
+      // Quando a chamada abrir, ativa áudio remoto
+      incomingCall.on('stream', (remoteStream) => {
+        log('🔊 Áudio remoto recebido');
+        $('remoteAudio').srcObject = remoteStream;
+        $('remoteAudio').play().catch(() => {});
+        onConnected();
+      });
+
+      incomingCall.on('close', () => {
+        setStatus('par saiu', 'warn');
+        $('peerStatus').textContent = 'par saiu';
+        $('btnPTT').disabled = true;
+        $('btnPTT').querySelector('.ptt-label').textContent = 'AGUARDANDO…';
+      });
+    });
+
+    peer.on('error', (err) => {
+      log('Erro Peer: ' + err.type);
+      if (err.type === 'unavailable-id') {
+        // Sala já existe, tenta de novo
+        log('ID ocupado, gerando nova sala...');
+        peer.destroy();
+        $('btnHost').disabled = false;
+        startAsHost();
+      }
+    });
 
   } catch (err) {
-    log('Erro: ' + err.message);
+    log('Erro host: ' + err.message);
     setStatus('erro', 'err');
     $('btnHost').disabled = false;
   }
-};
+}
 
 // ============================================================
-// JOIN — clica em "Conectar" (descobre sala sozinho)
+// PeerJS — Join (descoberta automática)
 // ============================================================
-$('btnJoin').onclick = async () => {
-  setStatus('buscando…', 'warn');
+// Como o PeerJS Cloud não tem endpoint de "listar salas",
+// usamos uma convenção: o host registra um "pointer" em um ID
+// conhecido ('intercom-ptbr-pointer') com a sala atual.
+// O join pergunta ao pointer qual sala está ativa.
+// ============================================================
+const POINTER_ID = APP_PREFIX + 'pointer';
+
+async function startAsJoin() {
+  setStatus('buscando sala…', 'warn');
   $('btnJoin').disabled = true;
-
-  const base = await detectSignalingBase();
-  if (!base) {
-    alert('Servidor de sinalização não encontrado.\n\nConecte-se ao Wi-Fi/hotspot do celular host.');
-    setStatus('erro', 'err');
-    $('btnJoin').disabled = false;
-    return;
-  }
-
   isHost = false;
 
   try {
     await initAudio();
 
-    // Descobre sala ativa
-    const disc = await fetch(base + '/api/discover', { cache: 'no-store' });
-    const info = await disc.json();
+    // Conecta em um Peer temporário para consultar o pointer
+    const myId = APP_PREFIX + 'tmp-' + Math.random().toString(36).slice(2, 8);
+    peer = new Peer(myId, {
+      config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
+    });
 
-    if (!info.rooms || info.rooms.length === 0) {
-      alert('Nenhuma sala ativa encontrada na rede.\n\nO outro celular precisa clicar em "Iniciar" primeiro.');
-      setStatus('sem sala', 'warn');
+    peer.on('open', () => {
+      log('🔎 Consultando sala ativa...');
+      const dataConn = peer.connect(POINTER_ID, { reliable: true });
+
+      const timeout = setTimeout(() => {
+        alert('Nenhuma sala ativa encontrada.\n\nO outro celular precisa clicar em "Iniciar" primeiro.');
+        setStatus('sem sala', 'warn');
+        $('btnJoin').disabled = false;
+        peer.destroy();
+      }, 6000);
+
+      dataConn.on('data', (data) => {
+        clearTimeout(timeout);
+        if (data && data.room) {
+          log('✅ Sala encontrada: ' + data.room);
+          dataConn.close();
+          connectToRoom(data.room);
+        }
+      });
+
+      dataConn.on('error', () => {
+        clearTimeout(timeout);
+        alert('Nenhuma sala ativa. O host precisa clicar em "Iniciar" primeiro.');
+        setStatus('sem sala', 'warn');
+        $('btnJoin').disabled = false;
+        peer.destroy();
+      });
+    });
+
+    peer.on('error', (err) => {
+      log('Erro: ' + err.type);
+      setStatus('erro', 'err');
       $('btnJoin').disabled = false;
-      return;
-    }
-
-    roomCode = info.rooms[0].code;
-    log('🔎 Sala encontrada: ' + roomCode);
-
-    showCall(roomCode);
-    $('peerStatus').textContent = 'conectando…';
-    $('btnPTT').querySelector('.ptt-label').textContent = 'AGUARDANDO…';
-
-    createPeerConnection();
-    await connectSignaling(roomCode);
-    setStatus('conectando…', 'warn');
+    });
 
   } catch (err) {
-    log('Erro: ' + err.message);
+    log('Erro join: ' + err.message);
     setStatus('erro', 'err');
     $('btnJoin').disabled = false;
   }
-};
+}
+
+async function connectToRoom(roomCode) {
+  currentRoom = roomCode;
+  showCall(roomCode);
+  $('peerStatus').textContent = 'conectando…';
+
+  const targetId = APP_PREFIX + roomCode;
+  const call = peer.call(targetId, localStream);
+  conn = call;
+
+  call.on('stream', (remoteStream) => {
+    log('🔊 Áudio remoto recebido');
+    $('remoteAudio').srcObject = remoteStream;
+    $('remoteAudio').play().catch(() => {});
+    onConnected();
+  });
+
+  call.on('close', () => {
+    setStatus('par saiu', 'warn');
+    $('peerStatus').textContent = 'par saiu';
+    $('btnPTT').disabled = true;
+    $('btnPTT').querySelector('.ptt-label').textContent = 'AGUARDANDO…';
+  });
+
+  call.on('error', (err) => {
+    log('Erro call: ' + err);
+    setStatus('erro', 'err');
+  });
+}
+
+// ============================================================
+// Host também registra um "pointer" simples para descoberta
+// (usa um segundo Peer interno para responder ao join)
+// ============================================================
+// ... na verdade, vamos simplificar: o host NÃO usa pointer;
+// o join consulta direto o ID da sala. Mas como o join não
+// sabe o código, usamos um truque: o host SEMPRE usa o ID
+// 'intercom-ptbr-room' (uma única sala global) OU gera código
+// e publica em um servidor público de key-value (jsonblob).
+//
+// Solução mais robusta: usar um pequeno "hub" no PeerJS Cloud
+// como registro. Vamos usar a API pública do jsonblob para
+// publicar/ler o código da sala ativa. Isso funciona de qualquer
+// lugar, inclusive GitHub Pages.
+// ============================================================
+
+const REGISTRY_URL = 'https://jsonblob.com/api/jsonBlob';
+
+async function publishRoomToRegistry(roomCode) {
+  try {
+    // Cria um blob novo com o código da sala
+    const res = await fetch(REGISTRY_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify({ room: roomCode, ts: Date.now() })
+    });
+    if (!res.ok) return null;
+    const location = res.headers.get('Location'); // ex: .../jsonBlob/123456
+    const blobId = location.split('/').pop();
+    localStorage.setItem('intercom_blob_id', blobId);
+    log('📝 Sala publicada no registro: ' + blobId);
+    return blobId;
+  } catch (err) {
+    log('Falha ao publicar no registro: ' + err.message);
+    return null;
+  }
+}
+
+async function findActiveRoom() {
+  const blobId = localStorage.getItem('intercom_blob_id');
+  if (!blobId) return null;
+  try {
+    const res = await fetch(`${REGISTRY_URL}/${blobId}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    // Considera válido se foi publicado nos últimos 5 minutos
+    if (data && data.room && (Date.now() - data.ts) < 5 * 60 * 1000) {
+      return data.room;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 // ============================================================
 // PTT
@@ -317,8 +313,49 @@ ptt.addEventListener('pointercancel', stopTalking);
 ptt.addEventListener('pointerleave', stopTalking);
 
 // ============================================================
-// Controles
+// Botões
 // ============================================================
+$('btnHost').onclick = async () => {
+  await startAsHost();
+  // Publica a sala no registro para o join achar
+  publishRoomToRegistry(currentRoom);
+  // Renova o registro a cada 2 min (heartbeat)
+  keepAliveTimer = setInterval(() => publishRoomToRegistry(currentRoom), 2 * 60 * 1000);
+};
+
+$('btnJoin').onclick = async () => {
+  setStatus('buscando sala…', 'warn');
+  $('btnJoin').disabled = true;
+  try {
+    await initAudio();
+    const room = await findActiveRoom();
+    if (!room) {
+      alert('Nenhuma sala ativa encontrada.\n\nO outro celular precisa clicar em "Iniciar" primeiro.');
+      setStatus('sem sala', 'warn');
+      $('btnJoin').disabled = false;
+      return;
+    }
+    log('🔎 Sala ativa encontrada: ' + room);
+    // Inicia peer e conecta na sala
+    const myId = APP_PREFIX + 'tmp-' + Math.random().toString(36).slice(2, 8);
+    peer = new Peer(myId, {
+      config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
+    });
+    peer.on('open', () => {
+      connectToRoom(room);
+    });
+    peer.on('error', (err) => {
+      log('Erro join: ' + err.type);
+      setStatus('erro', 'err');
+      $('btnJoin').disabled = false;
+    });
+  } catch (err) {
+    log('Erro: ' + err.message);
+    setStatus('erro', 'err');
+    $('btnJoin').disabled = false;
+  }
+};
+
 $('btnMute').onclick = () => {
   if (!localStream) return;
   const t = localStream.getAudioTracks()[0];
@@ -328,10 +365,10 @@ $('btnMute').onclick = () => {
 
 $('btnHangup').onclick = () => {
   stopTalking();
-  if (pc) pc.close();
-  if (ws) { try { ws.send(JSON.stringify({ type: 'leave', room: roomCode })); } catch {} ws.close(); }
+  if (keepAliveTimer) clearInterval(keepAliveTimer);
+  if (conn) { try { conn.close(); } catch {} }
+  if (peer) { try { peer.destroy(); } catch {} }
   if (localStream) localStream.getTracks().forEach(t => t.stop());
-  fetch(signalingBase + '/api/room/' + roomCode, { method: 'DELETE' }).catch(() => {});
   location.reload();
 };
 
