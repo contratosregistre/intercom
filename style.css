@@ -5,7 +5,7 @@ body { background: #0a0a0a; color: #eaeaea; }
 #app { max-width: 520px; margin: 0 auto; padding: 16px; min-height: 100vh; display: flex; flex-direction: column; gap: 16px; }
 
 header { display: flex; justify-content: space-between; align-items: center; }
-header h1 { font-size: 1.2rem; margin: 0; }
+header h1 { font-size: 1.1rem; margin: 0; }
 
 .badge { font-size: .75rem; padding: 4px 10px; border-radius: 999px; background: #333; transition: background .2s; }
 .badge.ok { background: #16a34a; }
@@ -18,40 +18,60 @@ header h1 { font-size: 1.2rem; margin: 0; }
 
 .card.big { align-items: center; text-align: center; padding: 24px 16px; }
 .icon-big { font-size: 3rem; line-height: 1; }
-.card.big button.big { width: 100%; padding: 18px; font-size: 1.1rem; margin-top: 8px; }
+.card.big button.big { width: 100%; padding: 16px; font-size: 1.05rem; margin-top: 8px; }
 
-button { cursor: pointer; border: none; border-radius: 12px; padding: 14px 16px; font-size: 1rem; font-weight: 600; color: #fff; transition: transform .05s; }
+button { cursor: pointer; border: none; border-radius: 12px; padding: 14px 16px; font-size: 1rem; font-weight: 600; color: #fff; transition: transform .05s, background .2s; }
 button.primary { background: #2563eb; }
 button.secondary { background: #374151; }
 button.danger { background: #dc2626; }
-button.ghost { background: #262626; }
 button:active { transform: scale(.98); }
 button:disabled { opacity: .4; cursor: not-allowed; }
 
 #setup { display: flex; flex-direction: column; gap: 16px; }
 .hidden { display: none !important; }
 
-.found { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; width: 100%; }
-.found span { font-size: .95rem; color: #4ade80; font-weight: 600; }
-
 .room-info { flex-direction: row; justify-content: space-between; font-size: .9rem; }
 
-.ptt-wrap { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 8px; }
-.ptt {
-  width: 220px; height: 220px; border-radius: 50%;
-  background: radial-gradient(circle at 30% 30%, #1e40af, #1e3a8a);
+.mic-status { display: flex; flex-direction: column; align-items: center; gap: 12px; margin: 12px 0; }
+.mic-indicator {
+  width: 180px; height: 180px; border-radius: 50%;
   display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 8px; font-size: .85rem; box-shadow: 0 0 0 0 rgba(37,99,235,.6);
-  transition: box-shadow .2s, background .2s;
+  gap: 6px; font-weight: 700; font-size: 1.2rem; transition: all .3s ease;
 }
-.ptt-icon { font-size: 2.4rem; }
-.ptt.talking {
-  background: radial-gradient(circle at 30% 30%, #dc2626, #991b1b);
-  box-shadow: 0 0 0 18px rgba(220,38,38,.15);
+.mic-indicator.live {
+  background: radial-gradient(circle at 30% 30%, #16a34a, #15803d);
+  box-shadow: 0 0 0 12px rgba(22,163,74,.15);
+  animation: pulse-live 1.6s infinite;
 }
-.ptt:disabled { opacity: .4; }
+.mic-indicator.muted {
+  background: radial-gradient(circle at 30% 30%, #444, #222);
+}
+@keyframes pulse-live {
+  0%   { box-shadow: 0 0 0 0 rgba(22,163,74,.5); }
+  70%  { box-shadow: 0 0 0 22px rgba(22,163,74,0); }
+  100% { box-shadow: 0 0 0 0 rgba(22,163,74,0); }
+}
+
+.wave { display: flex; gap: 4px; height: 24px; align-items: center; opacity: 0; transition: opacity .3s; }
+.wave.active { opacity: 1; }
+.wave span { display: block; width: 4px; height: 8px; border-radius: 2px; background: #16a34a; animation: wave 1s infinite ease-in-out; }
+.wave span:nth-child(2) { animation-delay: .1s; }
+.wave span:nth-child(3) { animation-delay: .2s; }
+.wave span:nth-child(4) { animation-delay: .3s; }
+.wave span:nth-child(5) { animation-delay: .4s; }
+@keyframes wave { 0%, 100% { height: 6px; } 50% { height: 22px; } }
+
+.controls.big-controls { display: flex; }
+.mute-btn {
+  flex: 1; display: flex; align-items: center; justify-content: center; gap: 10px;
+  padding: 20px; font-size: 1.05rem; border-radius: 16px; transition: all .25s ease;
+}
+.mute-btn.muted { background: #374151; }
+.mute-btn.live { background: #16a34a; }
+.mute-icon { font-size: 1.5rem; }
+.mute-label { font-weight: 700; }
 
 .controls { display: flex; gap: 10px; }
 .controls button { flex: 1; }
 
-.log { font-size: .7rem; color: #666; background: #111; border-radius: 8px; padding: 8px; max-height: 120px; overflow: auto; font-family: monospace; white-space: pre-wrap; }
+.log { font-size: .7rem; color: #666; background: #111; border-radius: 8px; padding: 8px; max-height: 100px; overflow: auto; font-family: monospace; white-space: pre-wrap; }
