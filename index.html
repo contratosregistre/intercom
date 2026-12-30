@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0a0a0a">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>Intercom</title>
+  <title>Intercom P2P</title>
   <link rel="manifest" href="manifest.json">
   <link rel="stylesheet" href="style.css">
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
@@ -29,12 +29,16 @@
       <div class="card big">
         <div class="icon-big">🔗</div>
         <h2>Conectar</h2>
-        <p class="hint">Busca a sala ativa e conecta automaticamente.</p>
+        <p class="hint">Busca a sala ativa na rede e conecta automaticamente.</p>
         <button id="btnJoin" class="secondary big">Conectar</button>
-        <div id="foundRoomBox" class="found hidden">
-          <span id="foundRoomText">Sala encontrada: ----</span>
-          <button id="btnAcceptRoom" class="primary">Entrar agora</button>
-        </div>
+        <div id="searchInfo" class="hint" style="margin-top:8px;"></div>
+      </div>
+
+      <div class="card">
+        <h2>Ou digite o código</h2>
+        <p class="hint">Se a busca automática falhar, digite o código mostrado no outro celular.</p>
+        <input id="manualCode" placeholder="0000" inputmode="numeric" maxlength="6" style="width:100%;padding:12px;font-size:1.1rem;text-align:center;border-radius:10px;border:1px solid #333;background:#0a0a0a;color:#fff;margin-bottom:8px;">
+        <button id="btnManual" class="secondary">Conectar pelo código</button>
       </div>
     </section>
 
@@ -60,7 +64,6 @@
       <div id="log" class="log"></div>
     </section>
 
-    <!-- Áudio remoto com atributos obrigatórios para iOS -->
     <audio id="remoteAudio" autoplay playsinline webkit-playsinline></audio>
   </div>
   <script src="app.js"></script>
