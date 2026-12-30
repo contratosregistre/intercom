@@ -5,60 +5,74 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#0a0a0a">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>Intercom P2P</title>
+  <title>Intercom Wi-Fi Local</title>
   <link rel="manifest" href="manifest.json">
   <link rel="stylesheet" href="style.css">
+  <!-- PeerJS local (usaremos apenas como wrapper da API WebRTC) -->
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 </head>
 <body>
   <div id="app">
     <header>
-      <h1>🎧 Intercom</h1>
+      <h1>🎧 Intercom Local</h1>
       <span id="status" class="badge">desconectado</span>
     </header>
 
     <section id="setup">
+      <div class="card">
+        <h2>📶 Passo 1: Rede Local</h2>
+        <p class="hint" id="netInfo">Verificando rede Wi-Fi...</p>
+      </div>
+
       <div class="card big">
         <div class="icon-big">📡</div>
-        <h2>Iniciar</h2>
-        <p class="hint">Cria a sala e aguarda conexão automática.</p>
-        <button id="btnHost" class="primary big">Iniciar</button>
+        <h2>Iniciar (Celular A)</h2>
+        <p class="hint">Ligue o Hotspot neste celular, depois toque aqui.</p>
+        <button id="btnHost" class="primary big">Iniciar Sala</button>
       </div>
 
       <div class="card big">
         <div class="icon-big">🔗</div>
-        <h2>Conectar</h2>
-        <p class="hint">Busca a sala ativa na rede e conecta automaticamente.</p>
-        <button id="btnJoin" class="secondary big">Conectar</button>
+        <h2>Conectar (Celular B)</h2>
+        <p class="hint">Conecte no Wi-Fi do Celular A e toque aqui.</p>
+        <button id="btnJoin" class="secondary big">Conectar Automático</button>
         <div id="searchInfo" class="hint" style="margin-top:8px;"></div>
       </div>
 
       <div class="card">
-        <h2>Ou digite o código</h2>
-        <p class="hint">Se a busca automática falhar, digite o código mostrado no outro celular.</p>
-        <input id="manualCode" placeholder="0000" inputmode="numeric" maxlength="6" style="width:100%;padding:12px;font-size:1.1rem;text-align:center;border-radius:10px;border:1px solid #333;background:#0a0a0a;color:#fff;margin-bottom:8px;">
-        <button id="btnManual" class="secondary">Conectar pelo código</button>
+        <h2>Conexão manual (emergência)</h2>
+        <input id="manualIP" placeholder="Ex: 192.168.43.1" style="width:100%;padding:10px;border-radius:8px;border:1px solid #333;background:#0a0a0a;color:#fff;margin-bottom:8px;text-align:center;">
+        <button id="btnManual" class="secondary">Conectar por IP</button>
       </div>
     </section>
 
     <section id="call" class="hidden">
       <div class="card room-info">
-        <div>Sala: <strong id="roomCode">----</strong></div>
+        <div>IP Local: <strong id="localIPDisplay">----</strong></div>
         <div id="peerStatus">aguardando par…</div>
       </div>
 
-      <div class="ptt-wrap">
-        <button id="btnPTT" class="ptt" disabled>
-          <span class="ptt-icon">🎤</span>
-          <span class="ptt-label">AGUARDANDO…</span>
+      <!-- Indicador visual do microfone -->
+      <div class="mic-status">
+        <div id="micIndicator" class="mic-indicator muted">
+          <span id="micIcon">🎤</span>
+          <span id="micLabel">MUTADO</span>
+        </div>
+        <div class="wave" id="wave">
+          <span></span><span></span><span></span><span></span><span></span>
+        </div>
+      </div>
+
+      <!-- Botão único de Mutar/Desmutar -->
+      <div class="controls big-controls">
+        <button id="btnMute" class="mute-btn muted">
+          <span class="mute-icon">🔇</span>
+          <span class="mute-label">MUTADO — toque para falar</span>
         </button>
-        <p class="hint">Segure para falar, solte para ouvir.</p>
       </div>
 
       <div class="controls">
-        <button id="btnMute" class="ghost">🔇 Mutar</button>
-        <button id="btnHangup" class="danger">Encerrar</button>
+        <button id="btnHangup" class="danger">Encerrar chamada</button>
       </div>
 
       <div id="log" class="log"></div>
