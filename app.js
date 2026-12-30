@@ -1,5 +1,6 @@
 // ============================================================
-// Intercom P2P — descoberta garantida no iPhone/Vercel
+// Intercom P2P — iPhone + Vercel + GitHub Pages
+// Busca automática + fallback por código manual
 // ============================================================
 
 const $ = id => document.getElementById(id);
@@ -9,12 +10,16 @@ const log = (m) => {
   console.log(m);
 };
 
-const APP_PREFIX = 'intercom-ptbr-v3-';
-// Sala fixa principal + salas dinâmicas.
-// O host abre uma sala com ID previsível para descoberta instantânea.
-const DISCOVERY_ENDPOINT = 'https://api.jsonbin.io/v3/b/676c9b9dad19ca34f8d1c68a'; // público de leitura
-const DISCOVERY_KEY = '$2a$10$rJ9bWqT1uC0m6oPq3nJ7Uu5cZg6v7XhK5v8mN2pL4rS6tY8wZ0aB2';
+// Prefixo único do app
+const PREFIX = 'icm-2026-';
 
+// Brokers públicos gratuitos (CORS aberto, sem chave)
+const BROKERS = [
+  'https://ntfy.sh/intercom-ip-br-2026',
+  'https://ntfy.sh/intercom-ip-br-2026b'
+];
+
+// Estado
 let peer = null;
 let conn = null;
 let localStream = null;
@@ -22,16 +27,15 @@ let currentRoom = null;
 let isHost = false;
 let isTalking = false;
 let publishTimer = null;
-let listenAbort = null;
+let searchTimer = null;
+let searchAbort = null;
 
-// ---------- Service Worker ----------
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   });
 }
 
-// ---------- iOS audio unlock ----------
 function unlockAudioIOS() {
   try {
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -39,11 +43,10 @@ function unlockAudioIOS() {
   } catch {}
 }
 
-// ---------- Áudio ----------
 async function initAudio() {
   if (localStream) return localStream;
   if (!navigator.mediaDevices?.getUserMedia) {
-    alert('Navegador não suporta microfone. Use Safari no iOS ou Chrome no Android.');
+    alert('Navegador sem suporte a microfone. Use Safari iOS ou Chrome Android.');
     throw new Error('sem getUserMedia');
   }
   try {
@@ -51,11 +54,11 @@ async function initAudio() {
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       video: false
     });
-    localStream.getAudioTracks().forEach(t => { t.enabled = false; }); // PTT
+    localStream.getAudioTracks().forEach(t => { t.enabled = false; });
     log('🎤 Microfone ok');
     return localStream;
   } catch (err) {
-    alert('Permita o microfone nas configurações do Safari/Chrome.');
+    alert('Permita o microfone nas configurações do navegador.');
     throw err;
   }
 }
@@ -81,98 +84,69 @@ function onConnected() {
   $('peerStatus').textContent = 'conectado ✅';
   $('btnPTT').disabled = false;
   $('btnPTT').querySelector('.ptt-label').textContent = 'SEGURE PARA FALAR';
-
   const remote = $('remoteAudio');
   remote.setAttribute('playsinline', '');
-  remote.play().catch(() => {
-    log('Toque na tela para liberar o áudio');
-  });
+  remote.play().catch(() => log('Toque na tela para liberar áudio'));
 }
 
 // ============================================================
-// DESCOBERTA: Publica a sala no broker PeerJS + JSONBlob
+// PUBLICAR SALA (host) — envia para TODOS os brokers
 // ============================================================
 async function publishRoom(roomCode) {
-  const payload = { room: roomCode, ts: Date.now(), host: APP_PREFIX + roomCode };
-  try {
-    // Usa api.jsonbin.io com um bin público (somente leitura e escrita via chave)
-    await fetch('https://api.jsonbin.io/v3/b', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Master-Key': DISCOVERY_KEY
-      },
-      body: JSON.stringify(payload)
-    });
-    log('📡 Sala publicada: ' + roomCode);
-  } catch (e) {
-    log('Aviso: publicação falhou, tentando via localStorage/broadcast');
+  const body = JSON.stringify({ room: roomCode, ts: Date.now(), host: PREFIX + roomCode });
+  for (const url of BROKERS) {
+    try {
+      await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body
+      });
+    } catch (e) { /* ignora */ }
   }
-
-  // Fallback local (mesmo navegador)
-  try {
-    localStorage.setItem('intercom_active_room', JSON.stringify(payload));
-    const bc = new BroadcastChannel('intercom');
-    bc.postMessage(payload);
-  } catch {}
+  // Salva local também
+  try { localStorage.setItem('icm_room', body); } catch {}
+  log('📡 Sala anunciada: ' + roomCode);
 }
 
-// Busca a sala ativa via JSONBlob
-async function findActiveRoom() {
-  // 1) Tenta ler do localStorage (mesmo aparelho/aba)
+// ============================================================
+// BUSCAR SALA — polling REST (não usa stream que o iOS bloqueia)
+// ============================================================
+async function findRoomOnce() {
+  // 1) Tenta localStorage primeiro (mesma origem)
   try {
-    const raw = localStorage.getItem('intercom_active_room');
+    const raw = localStorage.getItem('icm_room');
     if (raw) {
       const data = JSON.parse(raw);
       if (data.room && (Date.now() - data.ts) < 120000) {
-        log('🔎 Sala encontrada (local): ' + data.room);
         return data.room;
       }
     }
   } catch {}
 
-  // 2) Tenta via bin público do JSONBin (última sala publicada)
-  try {
-    const res = await fetch(`${DISCOVERY_ENDPOINT}/latest`, {
-      headers: { 'X-Master-Key': DISCOVERY_KEY }
-    });
-    if (res.ok) {
-      const json = await res.json();
-      const record = json?.record;
-      if (record?.room && (Date.now() - record.ts) < 120000) {
-        log('🔎 Sala encontrada (nuvem): ' + record.room);
-        return record.room;
-      }
-    }
-  } catch (e) {
-    log('Busca na nuvem falhou: ' + e.message);
-  }
-
-  // 3) Tenta via lista pública de salas
-  try {
-    const res = await fetch('https://api.jsonbin.io/v3/c', {
-      headers: { 'X-Master-Key': DISCOVERY_KEY }
-    });
-    if (res.ok) {
-      const bins = await res.json();
-      if (Array.isArray(bins)) {
-        const recent = bins
-          .filter(b => b.private === false && b.name === 'intercom-room')
-          .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt))[0];
-        if (recent) {
-          const r2 = await fetch(`https://api.jsonbin.io/v3/b/${recent.id}/latest`, {
-            headers: { 'X-Master-Key': DISCOVERY_KEY }
-          });
-          const j2 = await r2.json();
-          if (j2?.record?.room) {
-            log('🔎 Sala encontrada (lista): ' + j2.record.room);
-            return j2.record.room;
+  // 2) Consulta brokers via polling REST (não stream!)
+  for (const url of BROKERS) {
+    try {
+      const topic = url.replace('https://ntfy.sh/', '');
+      const res = await fetch(`https://ntfy.sh/${topic}/json?poll=1&since=1m`, {
+        cache: 'no-store'
+      });
+      if (!res.ok) continue;
+      const text = await res.text();
+      const lines = text.split('\n').filter(Boolean);
+      // Pega a mensagem mais recente válida
+      for (let i = lines.length - 1; i >= 0; i--) {
+        try {
+          const evt = JSON.parse(lines[i]);
+          if (evt.event === 'message' && evt.message) {
+            const data = JSON.parse(evt.message);
+            if (data.room && (Date.now() - data.ts) < 120000) {
+              return data.room;
+            }
           }
-        }
+        } catch {}
       }
-    }
-  } catch {}
-
+    } catch (e) { /* tenta próximo broker */ }
+  }
   return null;
 }
 
@@ -191,7 +165,7 @@ async function startAsHost() {
     showCall(currentRoom);
     $('peerStatus').textContent = 'aguardando alguém conectar…';
 
-    const peerId = APP_PREFIX + currentRoom;
+    const peerId = PREFIX + currentRoom;
     peer = new Peer(peerId, {
       config: {
         iceServers: [
@@ -205,7 +179,7 @@ async function startAsHost() {
       log('📡 Sala aberta: ' + currentRoom);
       setStatus('aguardando', 'warn');
       publishRoom(currentRoom);
-      publishTimer = setInterval(() => publishRoom(currentRoom), 25000);
+      publishTimer = setInterval(() => publishRoom(currentRoom), 15000);
     });
 
     peer.on('call', async (incomingCall) => {
@@ -214,7 +188,7 @@ async function startAsHost() {
       conn = incomingCall;
 
       incomingCall.on('stream', (remoteStream) => {
-        log('🔊 Áudio remoto recebido');
+        log('🔊 Áudio recebido');
         const remote = $('remoteAudio');
         remote.srcObject = remoteStream;
         remote.setAttribute('playsinline', '');
@@ -226,14 +200,12 @@ async function startAsHost() {
         setStatus('par saiu', 'warn');
         $('peerStatus').textContent = 'par saiu';
         $('btnPTT').disabled = true;
-        $('btnPTT').querySelector('.ptt-label').textContent = 'AGUARDANDO…';
       });
     });
 
     peer.on('error', (err) => {
       log('Erro Peer: ' + err.type);
       if (err.type === 'unavailable-id') {
-        log('Sala ocupada, gerando outra...');
         peer.destroy();
         $('btnHost').disabled = false;
         startAsHost();
@@ -250,59 +222,49 @@ async function startAsHost() {
 // ============================================================
 // JOIN
 // ============================================================
-let foundRoom = null;
-let foundInterval = null;
-
 async function startAsJoin() {
   unlockAudioIOS();
-  setStatus('buscando sala…', 'warn');
+  setStatus('buscando…', 'warn');
   $('btnJoin').disabled = true;
   isHost = false;
 
   try {
     await initAudio();
+  } catch {
+    $('btnJoin').disabled = false;
+    return;
+  }
 
-    // Tenta achar imediatamente
-    const room = await findActiveRoom();
+  let attempts = 0;
+  const MAX_ATTEMPTS = 20; // 40 segundos
 
+  const tryOnce = async () => {
+    attempts++;
+    $('searchInfo').textContent = `Procurando... tentativa ${attempts}`;
+    const room = await findRoomOnce();
     if (room) {
+      clearInterval(searchTimer);
+      log('✅ Sala encontrada: ' + room);
       connectToRoom(room);
+      return true;
+    }
+    return false;
+  };
+
+  // Tenta imediatamente
+  if (await tryOnce()) return;
+
+  // Continua procurando a cada 2s
+  searchTimer = setInterval(async () => {
+    if (attempts >= MAX_ATTEMPTS) {
+      clearInterval(searchTimer);
+      $('searchInfo').textContent = 'Não encontrei. Digite o código manualmente abaixo.';
+      setStatus('sem sala', 'warn');
+      $('btnJoin').disabled = false;
       return;
     }
-
-    // Se não achou, mostra botão manual "Entrar" e continua procurando em background
-    $('foundRoomBox').classList.remove('hidden');
-    $('foundRoomText').textContent = 'Buscando sala ativa...';
-
-    foundInterval = setInterval(async () => {
-      const r = await findActiveRoom();
-      if (r) {
-        foundRoom = r;
-        $('foundRoomText').textContent = `Sala encontrada: ${r}`;
-        clearInterval(foundInterval);
-        // Conecta automaticamente
-        connectToRoom(r);
-      }
-    }, 2000);
-
-    // Timeout: se em 15s não achar, avisa
-    setTimeout(() => {
-      if (!foundRoom) {
-        clearInterval(foundInterval);
-        alert(
-          'Nenhuma sala ativa encontrada.\n\n' +
-          'O outro celular precisa tocar em "Iniciar" primeiro e ter internet ativa.'
-        );
-        setStatus('sem sala', 'warn');
-        $('btnJoin').disabled = false;
-      }
-    }, 15000);
-
-  } catch (err) {
-    log('Erro: ' + err.message);
-    setStatus('erro', 'err');
-    $('btnJoin').disabled = false;
-  }
+    await tryOnce();
+  }, 2000);
 }
 
 function connectToRoom(room) {
@@ -310,7 +272,7 @@ function connectToRoom(room) {
   showCall(room);
   $('peerStatus').textContent = 'conectando…';
 
-  const myId = APP_PREFIX + 'tmp-' + Math.random().toString(36).slice(2, 8);
+  const myId = PREFIX + 'c-' + Math.random().toString(36).slice(2, 8);
   peer = new Peer(myId, {
     config: {
       iceServers: [
@@ -321,13 +283,12 @@ function connectToRoom(room) {
   });
 
   peer.on('open', () => {
-    log('📞 Conectando à sala ' + room);
-    const targetId = APP_PREFIX + room;
-    const call = peer.call(targetId, localStream);
+    log('📞 Ligando para sala ' + room);
+    const call = peer.call(PREFIX + room, localStream);
     conn = call;
 
     call.on('stream', (remoteStream) => {
-      log('🔊 Áudio remoto recebido');
+      log('🔊 Áudio recebido');
       const remote = $('remoteAudio');
       remote.srcObject = remoteStream;
       remote.setAttribute('playsinline', '');
@@ -338,20 +299,15 @@ function connectToRoom(room) {
     call.on('close', () => {
       setStatus('par saiu', 'warn');
       $('peerStatus').textContent = 'par saiu';
-      $('btnPTT').disabled = true;
-      $('btnPTT').querySelector('.ptt-label').textContent = 'AGUARDANDO…';
-    });
-
-    call.on('error', (err) => {
-      log('Erro call: ' + err);
-      setStatus('erro', 'err');
     });
   });
 
   peer.on('error', (err) => {
     log('Erro Peer: ' + err.type);
-    setStatus('erro', 'err');
-    $('btnJoin').disabled = false;
+    if (err.type === 'peer-unavailable') {
+      alert('A sala ' + room + ' não respondeu. O outro celular ainda está com o app aberto?');
+      setStatus('sem resposta', 'err');
+    }
   });
 }
 
@@ -393,6 +349,19 @@ $('btnJoin').onclick = async () => {
   await startAsJoin();
 };
 
+$('btnManual').onclick = async () => {
+  unlockAudioIOS();
+  const code = $('manualCode').value.trim();
+  if (!/^\d{3,6}$/.test(code)) {
+    alert('Digite o código de 4 dígitos mostrado no outro celular.');
+    return;
+  }
+  try {
+    await initAudio();
+    connectToRoom(code);
+  } catch {}
+};
+
 $('btnMute').onclick = () => {
   if (!localStream) return;
   const t = localStream.getAudioTracks()[0];
@@ -403,7 +372,7 @@ $('btnMute').onclick = () => {
 $('btnHangup').onclick = () => {
   stopTalking();
   if (publishTimer) clearInterval(publishTimer);
-  if (foundInterval) clearInterval(foundInterval);
+  if (searchTimer) clearInterval(searchTimer);
   if (conn) { try { conn.close(); } catch {} }
   if (peer) { try { peer.destroy(); } catch {} }
   if (localStream) localStream.getTracks().forEach(t => t.stop());
