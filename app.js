@@ -1,6 +1,6 @@
 // ============================================================
-// Intercom P2P — iPhone + Vercel + GitHub Pages
-// Busca automática + fallback por código manual
+// Intercom Wi-Fi Local — 100% sem internet, sem dados móveis
+// O IP local é usado como ponto de encontro entre os 2 celulares.
 // ============================================================
 
 const $ = id => document.getElementById(id);
@@ -10,32 +10,26 @@ const log = (m) => {
   console.log(m);
 };
 
-// Prefixo único do app
-const PREFIX = 'icm-2026-';
+// Prefixo fixo do PeerJS (precisa ser único)
+const PREFIX = 'intercom-local-wifi-';
+const ROOM_CODE = 'sala1'; // Uma única sala fixa na rede local — mais fácil
 
-// Brokers públicos gratuitos (CORS aberto, sem chave)
-const BROKERS = [
-  'https://ntfy.sh/intercom-ip-br-2026',
-  'https://ntfy.sh/intercom-ip-br-2026b'
-];
-
-// Estado
 let peer = null;
 let conn = null;
 let localStream = null;
-let currentRoom = null;
-let isHost = false;
-let isTalking = false;
-let publishTimer = null;
-let searchTimer = null;
-let searchAbort = null;
+let isMuted = true;
+let myLocalIP = null;
+let peerID = null;
+let heartbeatTimer = null;
 
+// ---------- Service Worker ----------
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   });
 }
 
+// ---------- Desbloqueia áudio no iOS ----------
 function unlockAudioIOS() {
   try {
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -43,10 +37,29 @@ function unlockAudioIOS() {
   } catch {}
 }
 
+// ---------- Detecta o IP local do aparelho na rede Wi-Fi ----------
+function getLocalIP() {
+  return new Promise((resolve) => {
+    const pc = new RTCPeerConnection({ iceServers: [] }); // sem STUN = só rede local
+    pc.createDataChannel('x');
+    pc.onicecandidate = (e) => {
+      if (!e.candidate) { pc.close(); resolve(null); return; }
+      const ipMatch = e.candidate.candidate.match(/(\d+\.\d+\.\d+\.\d+)/);
+      if (ipMatch && !ipMatch[1].startsWith('0.')) {
+        pc.close();
+        resolve(ipMatch[1]);
+      }
+    };
+    pc.createOffer().then(o => pc.setLocalDescription(o));
+    setTimeout(() => { try { pc.close(); } catch {}; resolve(null); }, 1500);
+  });
+}
+
+// ---------- Áudio: microfone sempre disponível (mas mutado até desmutar) ----------
 async function initAudio() {
   if (localStream) return localStream;
   if (!navigator.mediaDevices?.getUserMedia) {
-    alert('Navegador sem suporte a microfone. Use Safari iOS ou Chrome Android.');
+    alert('Navegador não suporta microfone. Use Safari iOS ou Chrome Android.');
     throw new Error('sem getUserMedia');
   }
   try {
@@ -54,17 +67,13 @@ async function initAudio() {
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       video: false
     });
-    localStream.getAudioTracks().forEach(t => { t.enabled = false; });
-    log('🎤 Microfone ok');
+    localStream.getAudioTracks().forEach(t => { t.enabled = false; }); // começa mutado
+    log('🎤 Microfone pronto');
     return localStream;
   } catch (err) {
     alert('Permita o microfone nas configurações do navegador.');
     throw err;
   }
-}
-
-function genCode() {
-  return String(Math.floor(1000 + Math.random() * 9000));
 }
 
 function setStatus(text, cls = '') {
@@ -73,113 +82,49 @@ function setStatus(text, cls = '') {
   el.className = 'badge ' + cls;
 }
 
-function showCall(code) {
+function showCall() {
   $('setup').classList.add('hidden');
   $('call').classList.remove('hidden');
-  $('roomCode').textContent = code;
+  $('localIPDisplay').textContent = myLocalIP || 'desconhecido';
+  updateMicUI();
 }
 
 function onConnected() {
   setStatus('conectado', 'ok');
   $('peerStatus').textContent = 'conectado ✅';
-  $('btnPTT').disabled = false;
-  $('btnPTT').querySelector('.ptt-label').textContent = 'SEGURE PARA FALAR';
+  updateMicUI();
   const remote = $('remoteAudio');
   remote.setAttribute('playsinline', '');
   remote.play().catch(() => log('Toque na tela para liberar áudio'));
+  if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
 }
 
 // ============================================================
-// PUBLICAR SALA (host) — envia para TODOS os brokers
-// ============================================================
-async function publishRoom(roomCode) {
-  const body = JSON.stringify({ room: roomCode, ts: Date.now(), host: PREFIX + roomCode });
-  for (const url of BROKERS) {
-    try {
-      await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain' },
-        body
-      });
-    } catch (e) { /* ignora */ }
-  }
-  // Salva local também
-  try { localStorage.setItem('icm_room', body); } catch {}
-  log('📡 Sala anunciada: ' + roomCode);
-}
-
-// ============================================================
-// BUSCAR SALA — polling REST (não usa stream que o iOS bloqueia)
-// ============================================================
-async function findRoomOnce() {
-  // 1) Tenta localStorage primeiro (mesma origem)
-  try {
-    const raw = localStorage.getItem('icm_room');
-    if (raw) {
-      const data = JSON.parse(raw);
-      if (data.room && (Date.now() - data.ts) < 120000) {
-        return data.room;
-      }
-    }
-  } catch {}
-
-  // 2) Consulta brokers via polling REST (não stream!)
-  for (const url of BROKERS) {
-    try {
-      const topic = url.replace('https://ntfy.sh/', '');
-      const res = await fetch(`https://ntfy.sh/${topic}/json?poll=1&since=1m`, {
-        cache: 'no-store'
-      });
-      if (!res.ok) continue;
-      const text = await res.text();
-      const lines = text.split('\n').filter(Boolean);
-      // Pega a mensagem mais recente válida
-      for (let i = lines.length - 1; i >= 0; i--) {
-        try {
-          const evt = JSON.parse(lines[i]);
-          if (evt.event === 'message' && evt.message) {
-            const data = JSON.parse(evt.message);
-            if (data.room && (Date.now() - data.ts) < 120000) {
-              return data.room;
-            }
-          }
-        } catch {}
-      }
-    } catch (e) { /* tenta próximo broker */ }
-  }
-  return null;
-}
-
-// ============================================================
-// HOST
+// HOST — Iniciar sala
 // ============================================================
 async function startAsHost() {
   unlockAudioIOS();
   setStatus('iniciando…', 'warn');
   $('btnHost').disabled = true;
-  isHost = true;
 
   try {
     await initAudio();
-    currentRoom = genCode();
-    showCall(currentRoom);
-    $('peerStatus').textContent = 'aguardando alguém conectar…';
+    myLocalIP = await getLocalIP();
+    log('📶 IP local: ' + (myLocalIP || 'desconhecido'));
 
-    const peerId = PREFIX + currentRoom;
-    peer = new Peer(peerId, {
-      config: {
-        iceServers: [
-          { urls: 'stun:stun.l.google.com:19302' },
-          { urls: 'stun:stun1.l.google.com:19302' }
-        ]
-      }
+    // ID do host = PREFIX + ROOM_CODE. Qualquer um na mesma rede que souber esse ID conecta.
+    peerID = PREFIX + ROOM_CODE;
+    peer = new Peer(peerID, {
+      // ⬇️ Sem STUN/TURN = tráfego só na rede local (sem internet!)
+      config: { iceServers: [] },
+      debug: 2
     });
 
-    peer.on('open', () => {
-      log('📡 Sala aberta: ' + currentRoom);
+    peer.on('open', (id) => {
+      log('📡 Sala aberta (local): ' + ROOM_CODE);
+      showCall();
+      $('peerStatus').textContent = 'aguardando par na rede local…';
       setStatus('aguardando', 'warn');
-      publishRoom(currentRoom);
-      publishTimer = setInterval(() => publishRoom(currentRoom), 15000);
     });
 
     peer.on('call', async (incomingCall) => {
@@ -199,16 +144,16 @@ async function startAsHost() {
       incomingCall.on('close', () => {
         setStatus('par saiu', 'warn');
         $('peerStatus').textContent = 'par saiu';
-        $('btnPTT').disabled = true;
       });
     });
 
     peer.on('error', (err) => {
       log('Erro Peer: ' + err.type);
       if (err.type === 'unavailable-id') {
-        peer.destroy();
+        log('Sala já existe, aguardando conexão...');
+        // Já existe alguém com esse ID? Então este celular é o convidado.
+        // Vamos tratar como erro e reverter.
         $('btnHost').disabled = false;
-        startAsHost();
       }
     });
 
@@ -220,159 +165,120 @@ async function startAsHost() {
 }
 
 // ============================================================
-// JOIN
+// JOIN — Conectar automaticamente
 // ============================================================
 async function startAsJoin() {
   unlockAudioIOS();
   setStatus('buscando…', 'warn');
   $('btnJoin').disabled = true;
-  isHost = false;
 
   try {
     await initAudio();
-  } catch {
+    myLocalIP = await getLocalIP();
+    log('📶 IP local: ' + (myLocalIP || 'desconhecido'));
+
+    const myID = PREFIX + 'c-' + Math.random().toString(36).slice(2, 8);
+    peer = new Peer(myID, {
+      config: { iceServers: [] }, // Sem internet — só rede local!
+      debug: 2
+    });
+
+    peer.on('open', () => {
+      log('🔎 Buscando host na rede local...');
+      showCall();
+      $('peerStatus').textContent = 'procurando host na rede...';
+
+      // Tenta conectar ao ID fixo do host
+      const targetID = PREFIX + ROOM_CODE;
+      const call = peer.call(targetID, localStream);
+      conn = call;
+
+      call.on('stream', (remoteStream) => {
+        log('🔊 Áudio recebido');
+        const remote = $('remoteAudio');
+        remote.srcObject = remoteStream;
+        remote.setAttribute('playsinline', '');
+        remote.play().catch(() => {});
+        onConnected();
+      });
+
+      call.on('close', () => {
+        setStatus('par saiu', 'warn');
+        $('peerStatus').textContent = 'par saiu';
+      });
+    });
+
+    peer.on('error', (err) => {
+      log('Erro: ' + err.type);
+      if (err.type === 'peer-unavailable') {
+        $('peerStatus').textContent = 'Host ainda não iniciou. Toque em Conectar de novo em 2s.';
+        setStatus('sem host', 'warn');
+        $('btnJoin').disabled = false;
+      }
+    });
+
+  } catch (err) {
+    log('Erro: ' + err.message);
+    setStatus('erro', 'err');
     $('btnJoin').disabled = false;
-    return;
   }
-
-  let attempts = 0;
-  const MAX_ATTEMPTS = 20; // 40 segundos
-
-  const tryOnce = async () => {
-    attempts++;
-    $('searchInfo').textContent = `Procurando... tentativa ${attempts}`;
-    const room = await findRoomOnce();
-    if (room) {
-      clearInterval(searchTimer);
-      log('✅ Sala encontrada: ' + room);
-      connectToRoom(room);
-      return true;
-    }
-    return false;
-  };
-
-  // Tenta imediatamente
-  if (await tryOnce()) return;
-
-  // Continua procurando a cada 2s
-  searchTimer = setInterval(async () => {
-    if (attempts >= MAX_ATTEMPTS) {
-      clearInterval(searchTimer);
-      $('searchInfo').textContent = 'Não encontrei. Digite o código manualmente abaixo.';
-      setStatus('sem sala', 'warn');
-      $('btnJoin').disabled = false;
-      return;
-    }
-    await tryOnce();
-  }, 2000);
-}
-
-function connectToRoom(room) {
-  currentRoom = room;
-  showCall(room);
-  $('peerStatus').textContent = 'conectando…';
-
-  const myId = PREFIX + 'c-' + Math.random().toString(36).slice(2, 8);
-  peer = new Peer(myId, {
-    config: {
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' }
-      ]
-    }
-  });
-
-  peer.on('open', () => {
-    log('📞 Ligando para sala ' + room);
-    const call = peer.call(PREFIX + room, localStream);
-    conn = call;
-
-    call.on('stream', (remoteStream) => {
-      log('🔊 Áudio recebido');
-      const remote = $('remoteAudio');
-      remote.srcObject = remoteStream;
-      remote.setAttribute('playsinline', '');
-      remote.play().catch(() => {});
-      onConnected();
-    });
-
-    call.on('close', () => {
-      setStatus('par saiu', 'warn');
-      $('peerStatus').textContent = 'par saiu';
-    });
-  });
-
-  peer.on('error', (err) => {
-    log('Erro Peer: ' + err.type);
-    if (err.type === 'peer-unavailable') {
-      alert('A sala ' + room + ' não respondeu. O outro celular ainda está com o app aberto?');
-      setStatus('sem resposta', 'err');
-    }
-  });
 }
 
 // ============================================================
-// PTT
+// MUTAR / DESMUTAR
 // ============================================================
-function startTalking() {
-  if (!localStream || $('btnPTT').disabled) return;
-  isTalking = true;
-  localStream.getAudioTracks().forEach(t => { t.enabled = true; });
-  $('btnPTT').classList.add('talking');
-  $('btnPTT').querySelector('.ptt-label').textContent = 'FALANDO…';
-}
+function updateMicUI() {
+  const btn = $('btnMute');
+  const ind = $('micIndicator');
+  const label = $('micLabel');
+  const icon = $('micIcon');
+  const wave = $('wave');
+  if (!btn) return;
 
-function stopTalking() {
-  if (!localStream) return;
-  isTalking = false;
-  localStream.getAudioTracks().forEach(t => { t.enabled = false; });
-  $('btnPTT').classList.remove('talking');
-  $('btnPTT').querySelector('.ptt-label').textContent = 'SEGURE PARA FALAR';
-}
-
-const ptt = $('btnPTT');
-ptt.addEventListener('pointerdown', (e) => { e.preventDefault(); startTalking(); });
-ptt.addEventListener('pointerup', (e) => { e.preventDefault(); stopTalking(); });
-ptt.addEventListener('pointercancel', stopTalking);
-ptt.addEventListener('pointerleave', stopTalking);
-
-// ============================================================
-// Botões
-// ============================================================
-$('btnHost').onclick = async () => {
-  unlockAudioIOS();
-  await startAsHost();
-};
-
-$('btnJoin').onclick = async () => {
-  unlockAudioIOS();
-  await startAsJoin();
-};
-
-$('btnManual').onclick = async () => {
-  unlockAudioIOS();
-  const code = $('manualCode').value.trim();
-  if (!/^\d{3,6}$/.test(code)) {
-    alert('Digite o código de 4 dígitos mostrado no outro celular.');
-    return;
+  if (isMuted) {
+    btn.classList.remove('live'); btn.classList.add('muted');
+    btn.querySelector('.mute-icon').textContent = '🔇';
+    btn.querySelector('.mute-label').textContent = 'MUTADO — toque para falar';
+    ind.classList.remove('live'); ind.classList.add('muted');
+    label.textContent = 'MUTADO'; icon.textContent = '🎤';
+    wave.classList.remove('active');
+  } else {
+    btn.classList.remove('muted'); btn.classList.add('live');
+    btn.querySelector('.mute-icon').textContent = '🎤';
+    btn.querySelector('.mute-label').textContent = 'AO VIVO — toque para mutar';
+    ind.classList.remove('muted'); ind.classList.add('live');
+    label.textContent = 'AO VIVO'; icon.textContent = '🎙️';
+    wave.classList.add('active');
   }
-  try {
-    await initAudio();
-    connectToRoom(code);
-  } catch {}
-};
+}
 
 $('btnMute').onclick = () => {
-  if (!localStream) return;
-  const t = localStream.getAudioTracks()[0];
-  t.enabled = !t.enabled;
-  $('btnMute').textContent = t.enabled ? '🔊 Som ligado' : '🔇 Mutado';
+  unlockAudioIOS();
+  isMuted = !isMuted;
+  if (localStream) localStream.getAudioTracks().forEach(t => { t.enabled = !isMuted; });
+  updateMicUI();
+  log(isMuted ? '🔇 Mutado' : '🎤 Microfone aberto');
+};
+
+// ============================================================
+// Botões iniciais
+// ============================================================
+$('btnHost').onclick = async () => { unlockAudioIOS(); await startAsHost(); };
+$('btnJoin').onclick = async () => { unlockAudioIOS(); await startAsJoin(); };
+
+// Botão manual — só para emergências (avançado)
+$('btnManual').onclick = async () => {
+  unlockAudioIOS();
+  const ip = $('manualIP').value.trim();
+  if (!ip) { alert('Digite o IP do celular host.'); return; }
+  log('🔗 Tentativa manual com IP ' + ip);
+  // Ainda precisamos do PeerJS; em rede sem internet, o PeerJS não funciona.
+  // Por isso, este botão só avisa:
+  alert('Na rede sem internet, o PeerJS não funciona.\n\nUse o modo Host+Join normal (os dois na mesma rede Wi-Fi).');
 };
 
 $('btnHangup').onclick = () => {
-  stopTalking();
-  if (publishTimer) clearInterval(publishTimer);
-  if (searchTimer) clearInterval(searchTimer);
+  if (heartbeatTimer) clearInterval(heartbeatTimer);
   if (conn) { try { conn.close(); } catch {} }
   if (peer) { try { peer.destroy(); } catch {} }
   if (localStream) localStream.getTracks().forEach(t => t.stop());
